@@ -557,6 +557,25 @@
       }
     });
   });
+
+    // ===== MENU RETRÁTIL =====
+  const painel = document.getElementById('painel');
+  Object.assign(painel.style, {
+    top: '60px', right: '10px', maxHeight: '45vh', overflowY: 'auto',
+    background: 'rgba(30,30,30,0.9)', padding: '8px', borderRadius: '8px'
+  });
+
+  const menu = document.createElement('button');
+  Object.assign(menu.style, { position: 'fixed', top: '10px', left: '10px', padding: '12px 16px' });
+  document.body.appendChild(menu);
+
+  function abrirMenu(aberto) {
+    painel.style.display = aberto ? 'block' : 'none';
+    menu.textContent = aberto ? '✕ Fechar' : '☰ Menu';
+  }
+  menu.onclick = () => abrirMenu(painel.style.display === 'none');
+  abrirMenu(innerWidth > 700); // começa fechado no celular
+  s
 </script>
 </body>
 </html>
