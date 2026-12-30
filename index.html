@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    body { margin: 0; overflow: hidden; font-family: sans-serif; }
+    #painel { position: fixed; top: 10px; left: 10px; color: #fff; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="painel">
+  <button data-ver="homem">Homem</button>
+  <button data-ver="mulher">Mulher</button>
+  <button data-ver="ambos">Ambos</button>
+  <button id="reset">Resetar pose</button>
+  <div id="nome">Clique numa bolinha</div>
+</div>
+<script type="module">
+  import * as THREE from 'three';
+  import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { TransformControls } from 'three/addons/controls/TransformControls.js';
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x2b2b2b);
+  const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+  camera.position.set(0, 1, 5);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x333333, 1.5));
+  const luz = new THREE.DirectionalLight(0xffffff, 2);
+  luz.position.set(3, 4, 3);
+  scene.add(luz);
+  scene.add(new THREE.GridHelper(6, 12, 0x666666, 0x444444));
+
+  const orbit = new OrbitControls(camera, renderer.domElement);
+  orbit.target.set(0, 0.9, 0);
+  orbit.update();
+
+  const gizmo = new TransformControls(camera, renderer.domElement);
+  gizmo.setMode('rotate');
+  gizmo.setSpace('local');
+    gizmo.setSize(0.9);
+  scene.add(gizmo.getHelper());
+    // Engrossa os anéis
+  const extra = 0.02; // quanto maior, mais grosso
+  gizmo.getHelper().traverse((obj) => {
+    if (obj.isMesh && obj.geometry.parameters?.tube < 0.02) {
+      const pos = obj.geometry.attributes.position;
+      const normal = obj.geometry.attributes.normal;
+      for (let i = 0; i < pos.count; i++) {
+        pos.setXYZ(i,
+          pos.getX(i) + normal.getX(i) * extra,
+          pos.getY(i) + normal.getY(i) * extra,
+          pos.getZ(i) + normal.getZ(i) * extra
+        );
+      }
+      pos.needsUpdate = true;
+    }
+  });
+  gizmo.addEventListener('dragging-changed', (e) => orbit.enabled = !e.value);
+
+  const cinza = new THREE.MeshStandardMaterial({ color: 0x999999, roughness: 0.8 });
+  const geo = new THREE.SphereGeometry(0.03);
+  const ignorar = /Thumb|Index|Middle|Ring|Pinky|Eye|End/i; // dedos, olhos e pontas
+  const personagens = {};
+  const juntas = [];
+  const texto = document.getElementById('nome');
+  let atual = 'ambos';
+
+  function carregar(quem, url) {
+    new GLTFLoader().load(url, (gltf) => {
+      const modelo = gltf.scene;
+      personagens[quem] = modelo;
+      scene.add(modelo);
+
+      const ossos = new Set();
+      modelo.traverse((obj) => {
+        if (obj.isMesh) obj.material = cinza;
+        if (obj.isSkinnedMesh) obj.skeleton.bones.forEach((o) => ossos.add(o));
+      });
+
+      ossos.forEach((osso) => {
+        if (ignorar.test(osso.name)) return;
+        const bolinha = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffaa00, depthTest: false }));
+        bolinha.renderOrder = 1;
+        bolinha.userData = { quem, osso, inicial: osso.quaternion.clone() };
+        juntas.push(bolinha);
+        scene.add(bolinha);
+      });
+
+      if (ossos.size === 0) texto.textContent = 'O modelo "' + quem + '" veio sem esqueleto';
+      mostrar(atual);
+    }, undefined, (erro) => {
+      texto.textContent = 'Erro ao carregar: ' + quem;
+      console.error(erro);
+    });
+  }
+
+  function mostrar(opcao) {
+    atual = opcao;
+    gizmo.detach();
+    for (const [quem, modelo] of Object.entries(personagens)) {
+      modelo.visible = opcao === 'ambos' || opcao === quem;
+            if (!modelo.userData.movido) modelo.position.x = opcao === 'ambos' ? (quem === 'homem' ? -1 : 1) : 0;
+    }
+    juntas.forEach((j) => j.visible = personagens[j.userData.quem].visible);
+  }
+
+  carregar('homem', './HumanoHomem.glb');
+  carregar('mulher', 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Xbot.glb');
+
+  document.querySelectorAll('[data-ver]').forEach((b) => b.onclick = () => mostrar(b.dataset.ver));
+  document.getElementById('reset').onclick = () => {
+    juntas.forEach((j) => j.userData.osso.quaternion.copy(j.userData.inicial));
+  };
+
+  const raio = new THREE.Raycaster();
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (gizmo.axis) return;
+    const mouse = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raio.setFromCamera(mouse, camera);
+    const hit = raio.intersectObjects(juntas.filter((j) => j.visible))[0];
+    if (hit) {
+      gizmo.attach(hit.object.userData.osso);
+      texto.textContent = hit.object.userData.osso.name.replace('mixamorig', '');
+    }
+  });
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  renderer.setAnimationLoop(() => {
+    juntas.forEach((j) => j.userData.osso.getWorldPosition(j.position));
+    renderer.render(scene, camera);
+  });
+
+    // ===== ARRASTAR BONECOS =====
+  let arrastado = null;
+  let ultimoX = 0, ultimoY = 0;
+
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || gizmo.axis) return;
+    const mouse = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raio.setFromCamera(mouse, camera);
+    if (raio.intersectObjects(juntas.filter((j) => j.visible))[0]) return; // é uma articulação
+
+    const visiveis = Object.values(personagens).filter((m) => m.visible);
+    visiveis.forEach((m) => m.traverse((o) => { if (o.isSkinnedMesh) o.computeBoundingSphere(); }));
+    const corpo = raio.intersectObjects(visiveis, true)[0];
+    const caixa = raio.intersectObjects(caixas, false)[0];
+    if (!corpo || (caixa && caixa.distance < corpo.distance)) return;
+
+    arrastado = visiveis.find((m) => m.getObjectById(corpo.object.id));
+    ultimoX = e.clientX;
+    ultimoY = e.clientY;
+    orbit.enabled = false;
+    gizmo.detach();
+  });
+
+  addEventListener('pointermove', (e) => {
+    if (!arrastado) return;
+    const escala = 2 * camera.position.distanceTo(arrastado.position) *
+      Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / innerHeight;
+    const frente = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+    const direita = new THREE.Vector3().crossVectors(frente, camera.up);
+    arrastado.position.addScaledVector(direita, (e.clientX - ultimoX) * escala);
+    arrastado.position.addScaledVector(frente, (ultimoY - e.clientY) * escala);
+    arrastado.userData.movido = true;
+    ultimoX = e.clientX;
+    ultimoY = e.clientY;
+  });
+
+  function soltar() {
+    if (!arrastado) return;
+    arrastado = null;
+    orbit.enabled = true;
+  }
+  addEventListener('pointerup', soltar);
+  addEventListener('pointercancel', soltar);
+
+    // ===== CAIXAS DE PERSPECTIVA =====
+  camera.far = 1000;
+  camera.updateProjectionMatrix();
+
+  const caixas = [];
+  let modoCaixa = 'translate';
+  let verLinhas = true;
+
+  function criarCaixa() {
+    const g = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+    const caixa = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xdddddd, transparent: true, opacity: 0.6 }));
+    caixa.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: 0x000000 })));
+
+    // prolonga as arestas até os pontos de fuga
+    const guias = new THREE.Group();
+    const cores = [0xff00ff, 0x00d4ff, 0x0080ff]; // eixos X, Y, Z
+    for (let eixo = 0; eixo < 3; eixo++) {
+      const pontos = [];
+      for (const a of [-0.25, 0.25]) {
+        for (const b of [-0.25, 0.25]) {
+          for (const fim of [-200, 200]) {
+            const p = [a, b];
+            p.splice(eixo, 0, fim);
+            pontos.push(new THREE.Vector3(...p));
+          }
+        }
+      }
+      const linhas = new THREE.BufferGeometry().setFromPoints(pontos);
+      guias.add(new THREE.LineSegments(linhas, new THREE.LineBasicMaterial({ color: cores[eixo], transparent: true, opacity: 0.5 })));
+    }
+    guias.visible = verLinhas;
+    caixa.add(guias);
+    caixa.userData.guias = guias;
+
+    caixa.position.set(caixas.length * 0.6, 0.25, 1);
+    scene.add(caixa);
+    caixas.push(caixa);
+    selecionar(caixa);
+  }
+
+  function selecionar(caixa) {
+    gizmo.setMode(modoCaixa);
+    gizmo.attach(caixa);
+    texto.textContent = 'Caixa selecionada';
+  }
+
+  function botao(nome, acao) {
+    const b = document.createElement('button');
+    b.textContent = nome;
+    b.onclick = acao;
+    document.getElementById('painel').appendChild(b);
+  }
+
+  function mudarModo(modo) {
+    modoCaixa = modo;
+    if (caixas.includes(gizmo.object)) gizmo.setMode(modo);
+  }
+
+  botao('+ Caixa', criarCaixa);
+  botao('Mover', () => mudarModo('translate'));
+  botao('Girar', () => mudarModo('rotate'));
+  botao('Esticar', () => mudarModo('scale'));
+  botao('Linhas on/off', () => {
+    verLinhas = !verLinhas;
+    caixas.forEach((c) => c.userData.guias.visible = verLinhas);
+  });
+  botao('Apagar caixa', () => {
+    const c = gizmo.object;
+    if (!caixas.includes(c)) return;
+    gizmo.detach();
+    scene.remove(c);
+    caixas.splice(caixas.indexOf(c), 1);
+  });
+
+  // controle da lente: quanto maior, mais forte a perspectiva
+  const lente = document.createElement('input');
+  lente.type = 'range';
+  lente.min = 10;
+  lente.max = 100;
+  lente.value = camera.fov;
+  lente.oninput = () => {
+    const rad = THREE.MathUtils.degToRad;
+    const fator = Math.tan(rad(camera.fov / 2)) / Math.tan(rad(lente.value / 2));
+    camera.position.sub(orbit.target).multiplyScalar(fator).add(orbit.target);
+    camera.fov = Number(lente.value);
+    camera.updateProjectionMatrix();
+    orbit.update();
+  };
+  document.getElementById('painel').append(' Lente ', lente);
+
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (gizmo.axis) return;
+    const mouse = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raio.setFromCamera(mouse, camera);
+    if (raio.intersectObjects(juntas.filter((j) => j.visible))[0]) {
+      gizmo.setMode('rotate');
+      return;
+    }
+    const hit = raio.intersectObjects(caixas, false)[0];
+    if (hit) selecionar(hit.object);
+  });
+    botao('Só caixas', () => mostrar('nenhum'));
+
+      // ===== OBJETOS DE CENA =====
+  const material3d = new THREE.MeshStandardMaterial({ color: 0xbbbbbb, roughness: 0.8 });
+
+  function peca(geometria, x, y, z) {
+    const m = new THREE.Mesh(geometria, material3d);
+    m.position.set(x, y, z);
+    return m;
+  }
+
+  function colocar(objeto, nome, altura) {
+    objeto.userData.guias = new THREE.Group(); // não tem linhas de perspectiva
+    objeto.position.set(Math.random() * 1.6 - 0.8, altura, 0.8);
+    scene.add(objeto);
+    caixas.push(objeto); // assim dá para mover, girar, esticar e apagar
+    selecionar(objeto);
+    texto.textContent = nome + ' selecionado(a)';
+  }
+
+  botao('+ Esfera', () => colocar(peca(new THREE.SphereGeometry(0.25, 32, 16), 0, 0, 0), 'Esfera', 0.25));
+  botao('+ Cilindro', () => colocar(peca(new THREE.CylinderGeometry(0.2, 0.2, 0.6, 32), 0, 0, 0), 'Cilindro', 0.3));
+  botao('+ Cone', () => colocar(peca(new THREE.ConeGeometry(0.25, 0.6, 32), 0, 0, 0), 'Cone', 0.3));
+
+  botao('+ Espada', () => {
+    const espada = new THREE.Group();
+    const ponta = peca(new THREE.ConeGeometry(0.035, 0.12, 4), 0, 0.91, 0);
+    ponta.scale.z = 0.3;
+    espada.add(
+      peca(new THREE.BoxGeometry(0.05, 0.7, 0.015), 0, 0.5, 0),     // lâmina
+      ponta,
+      peca(new THREE.BoxGeometry(0.22, 0.035, 0.04), 0, 0.135, 0),  // guarda
+      peca(new THREE.CylinderGeometry(0.018, 0.018, 0.18), 0, 0.03, 0), // cabo
+      peca(new THREE.SphereGeometry(0.03), 0, -0.07, 0)             // pomo
+    );
+    colocar(espada, 'Espada', 0.1);
+  });
+
+  botao('+ Cadeira', () => {
+    const cadeira = new THREE.Group();
+    cadeira.add(peca(new THREE.BoxGeometry(0.45, 0.05, 0.45), 0, 0.45, 0));   // assento
+    cadeira.add(peca(new THREE.BoxGeometry(0.45, 0.45, 0.05), 0, 0.7, -0.2)); // encosto
+    for (const x of [-0.19, 0.19]) {
+      for (const z of [-0.19, 0.19]) {
+        cadeira.add(peca(new THREE.BoxGeometry(0.05, 0.43, 0.05), x, 0.215, z));
+      }
+    }
+    colocar(cadeira, 'Cadeira', 0);
+  });
+
+  // permite clicar na espada e na cadeira, que têm várias peças
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (gizmo.axis) return;
+    const mouse = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raio.setFromCamera(mouse, camera);
+    if (raio.intersectObjects(juntas.filter((j) => j.visible))[0]) return;
+    const hit = raio.intersectObjects(caixas.filter((c) => c.isGroup), true)[0];
+    if (!hit) return;
+    let objeto = hit.object;
+    while (!caixas.includes(objeto)) objeto = objeto.parent;
+    if (arrastado) { arrastado = null; orbit.enabled = true; } // não arrasta o boneco junto
+    selecionar(objeto);
+    texto.textContent = 'Objeto selecionado';
+  });
+
+      // ===== LUZ E SOMBRA =====
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  luz.castShadow = true;
+  luz.shadow.mapSize.set(2048, 2048);
+  luz.shadow.normalBias = 0.02;
+  Object.assign(luz.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, far: 30 });
+
+  const chao = new THREE.Mesh(
+    new THREE.PlaneGeometry(30, 30),
+    new THREE.MeshStandardMaterial({ color: 0x777777 })
+  );
+  chao.rotation.x = -Math.PI / 2;
+  chao.position.y = -0.005;
+  chao.receiveShadow = true;
+  scene.add(chao);
+
+  // faz bonecos e caixas projetarem e receberem sombra
+  setInterval(() => {
+    [...Object.values(personagens), ...caixas].forEach((item) => item.traverse((o) => {
+      if (o.isMesh) o.castShadow = o.receiveShadow = true;
+    }));
+  }, 300);
+
+  const ambiente = scene.children.find((o) => o.isHemisphereLight);
+  const painelLuz = document.createElement('div');
+  document.getElementById('painel').appendChild(painelLuz);
+
+  function controle(nome, min, max, valor) {
+    const linha = document.createElement('label');
+    linha.style.display = 'block';
+    const barra = document.createElement('input');
+    Object.assign(barra, { type: 'range', min, max, step: 0.1, value: valor });
+    barra.oninput = atualizarLuz;
+    linha.append(barra, ' ' + nome);
+    painelLuz.appendChild(linha);
+    return barra;
+  }
+
+  const giro = controle('Direção da luz', 0, 360, 45);
+  const altura = controle('Altura da luz', 5, 89, 45);
+  const forca = controle('Força da luz', 0, 6, 2.5);
+  const claridade = controle('Luz ambiente', 0, 3, 0.8);
+
+  function atualizarLuz() {
+    const a = THREE.MathUtils.degToRad(Number(giro.value));
+    const h = THREE.MathUtils.degToRad(Number(altura.value));
+    luz.position.set(Math.sin(a) * Math.cos(h), Math.sin(h), Math.cos(a) * Math.cos(h)).multiplyScalar(10);
+    luz.intensity = Number(forca.value);
+    ambiente.intensity = Number(claridade.value);
+  }
+  atualizarLuz();
+
+    // ===== VOLTAR À LUZ ORIGINAL =====
+  botao('Luz original', () => {
+    chao.visible = false;
+    luz.castShadow = false;
+    luz.position.set(3, 4, 3);
+    luz.intensity = 2;
+    ambiente.intensity = 1.5;
+  });
+
+  botao('Luz e sombra', ligarSombra);
+
+  function ligarSombra() {
+    chao.visible = true;
+    luz.castShadow = true;
+    atualizarLuz();
+  }
+
+  // mexer em qualquer barra também religa a sombra
+  [giro, altura, forca, claridade].forEach((barra) => barra.oninput = ligarSombra);
+
+    // ===== BLOCOS DE VALOR (3 TONS) =====
+  // escuro, médio e claro
+  const tons = new THREE.DataTexture(new Uint8Array([0, 0, 0, 128, 255, 255]), 6, 1, THREE.RedFormat);
+  tons.needsUpdate = true;
+  const chapado = new THREE.MeshToonMaterial({ color: 0xbbbbbb, gradientMap: tons });
+  let blocos = false;
+
+  function aplicarBlocos() {
+    [...Object.values(personagens), ...caixas, chao].forEach((item) => item.traverse((o) => {
+      if (!o.isMesh) return;
+      o.userData.original ??= o.material;
+      o.material = blocos ? chapado : o.userData.original;
+    }));
+    // luz ambiente uniforme, para os tons ficarem chapados
+    ambiente.groundColor.set(blocos ? 0xffffff : 0x333333);
+  }
+
+  botao('Blocos de valor', () => {
+    blocos = !blocos;
+    if (blocos) ligarSombra();
+    aplicarBlocos();
+  });
+
+  // aplica também em caixas criadas com o modo ligado
+  setInterval(() => { if (blocos) aplicarBlocos(); }, 300);
+
+    // ===== GRADE DE PROPORÇÃO =====
+  function medir(modelo) {
+    // mede em pé, na pose original, e depois devolve a sua pose
+    const pose = juntas.map((j) => j.userData.osso.quaternion.clone());
+    juntas.forEach((j) => j.userData.osso.quaternion.copy(j.userData.inicial));
+    modelo.updateMatrixWorld(true);
+
+    let base = Infinity, topo = -Infinity, queixo = Infinity;
+    const v = new THREE.Vector3();
+    modelo.traverse((m) => {
+      if (!m.isSkinnedMesh) return;
+      const { position, skinIndex, skinWeight } = m.geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld);
+        base = Math.min(base, v.y);
+        topo = Math.max(topo, v.y);
+
+        let maior = 0;
+        for (let k = 1; k < 4; k++) {
+          if (skinWeight.getComponent(i, k) > skinWeight.getComponent(i, maior)) maior = k;
+        }
+        const osso = m.skeleton.bones[skinIndex.getComponent(i, maior)];
+        if (/Head(Top_End)?$/i.test(osso.name)) queixo = Math.min(queixo, v.y);
+      }
+    });
+
+    juntas.forEach((j, i) => j.userData.osso.quaternion.copy(pose[i]));
+    const cabeca = queixo < topo ? topo - queixo : (topo - base) / 7.5;
+    return { base, topo, cabeca };
+  }
+
+  function etiqueta(escrito) {
+    const tela = document.createElement('canvas');
+    tela.width = 256;
+    tela.height = 64;
+    const c = tela.getContext('2d');
+    c.font = 'bold 40px sans-serif';
+    c.fillStyle = '#ffdd00';
+    c.fillText(escrito, 4, 46);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(tela) }));
+    s.scale.set(0.48, 0.12, 1);
+    s.raycast = () => {}; // não atrapalha o clique
+    return s;
+  }
+
+  function criarGrade(modelo) {
+    const { base, topo, cabeca } = medir(modelo);
+    const grade = new THREE.Group();
+    const material = new THREE.LineBasicMaterial({ color: 0xffdd00 });
+
+    function linha(y) {
+      const g = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.8, y, 0), new THREE.Vector3(0.8, y, 0)
+      ]);
+      const l = new THREE.Line(g, material);
+      l.raycast = () => {};
+      grade.add(l);
+    }
+
+    const total = (topo - base) / cabeca;
+    const yLocal = (y) => y - modelo.position.y;
+
+    for (let n = 0; n <= Math.floor(total); n++) {
+      const y = yLocal(topo - n * cabeca);
+      linha(y);
+      if (n > 0) {
+        const numero = etiqueta(String(n));
+        numero.position.set(1.05, y, 0);
+        grade.add(numero);
+      }
+    }
+    linha(yLocal(base)); // chão
+
+    const resumo = etiqueta(total.toFixed(1) + ' cabeças');
+    resumo.position.set(0, yLocal(topo) + 0.12, 0);
+    grade.add(resumo);
+
+    modelo.add(grade);
+    return grade;
+  }
+
+  botao('Grade de proporção', () => {
+    Object.values(personagens).forEach((m) => {
+      if (!m.userData.grade) {
+        m.userData.grade = criarGrade(m);
+      } else {
+        m.userData.grade.visible = !m.userData.grade.visible;
+      }
+    });
+  });
+</script>
+</body>
+</html>
