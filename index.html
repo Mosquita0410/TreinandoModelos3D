@@ -579,6 +579,31 @@
   }
   menu.onclick = () => abrirMenu(painel.style.display === 'none');
   abrirMenu(innerWidth > 700); // começa fechado no celular
+
+    // ===== TOCAR FORA ESCONDE OS ANÉIS =====
+  let inicioToque = null;
+
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    inicioToque = null;
+    if (gizmo.axis) return; // está mexendo nos anéis
+    const mouse = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raio.setFromCamera(mouse, camera);
+    const noAlvo =
+      raio.intersectObjects(juntas.filter((j) => j.visible))[0] ||
+      raio.intersectObjects(caixas, true).some((h) => h.object.isMesh);
+    if (!noAlvo) inicioToque = { x: e.clientX, y: e.clientY };
+  });
+
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (!inicioToque) return;
+    // só conta como toque se o dedo quase não se mexeu
+    if (Math.hypot(e.clientX - inicioToque.x, e.clientY - inicioToque.y) < 8) {
+      gizmo.detach();
+      texto.textContent = 'Clique numa bolinha';
+    }
+    inicioToque = null;
+  });
+  
 </script>
 </body>
 </html>
